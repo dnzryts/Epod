@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: epod
+          POSTGRES_PASSWORD: epod
+          POSTGRES_DB: epod
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U epod"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://epod_app:epod_app@localhost:5432/epod
+      DATABASE_ADMIN_URL: postgres://epod:epod@localhost:5432/epod
+      JWT_SECRET: ci-secret
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Create the API database role
+        run: psql "$DATABASE_ADMIN_URL" -v ON_ERROR_STOP=1 -f apps/api/db/init/01-app-role.sql
+      - name: Build
+        run: pnpm build
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Test (API, row-level security and cross-tenant checks)
+        run: pnpm test
+      - name: Bundle the driver app (Android)
+        working-directory: apps/driver
+        run: npx expo export --platform android --output-dir /tmp/driver-export
